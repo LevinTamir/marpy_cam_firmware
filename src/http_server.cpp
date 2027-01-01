@@ -9,15 +9,11 @@
 #include <lwip/sockets.h>
 
 #include "camera.h"
+#include "stream_util.h"
 #include "wifi_config.h"
 
 // =================== Config ===========================
 static const char *MDNS_HOSTNAME = "marpy-cam";
-
-// Cap on the stream rate. The sensor can deliver more, but the cam shares
-// the 2.4 GHz channel with the robot's own ESP32, and every frame we send is
-// airtime /cmd_vel and /joint_states cannot use. 20 fps is smooth for teleop.
-static const uint32_t STREAM_MAX_FPS = 20;
 
 // The boundary string can be anything that won't appear in JPEG payload.
 #define PART_BOUNDARY "123456789000000000000987654321"
@@ -65,20 +61,6 @@ static bool connect_wifi(unsigned long timeout_ms = 30000) {
 }
 
 // =================== Stream handler ===================
-// Write the whole buffer to the socket. send() may accept only part of it,
-// and fails (returns <= 0) when the client is gone or when nothing could be
-// sent for send_wait_timeout seconds.
-static bool send_all(int fd, const void *data, size_t len) {
-  const char *p = (const char *)data;
-  while (len > 0) {
-    int n = send(fd, p, len, 0);
-    if (n <= 0) return false;
-    p   += n;
-    len -= (size_t)n;
-  }
-  return true;
-}
-
 // One long-lived response: an HTTP header, then JPEG after JPEG, each
 // wrapped in a multipart boundary, until the client disconnects.
 static esp_err_t stream_handler(httpd_req_t *req) {

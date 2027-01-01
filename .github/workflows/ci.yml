@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    name: Build firmware (esp32cam)
+    name: Build firmware (both variants)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,4 +22,5 @@ jobs:
       # wifi_config.h is git-ignored (it holds credentials); the example
       # file is enough to compile.
       - run: cp include/wifi_config.h.example include/wifi_config.h
-      - run: pio run -e esp32cam
+      # Build both variants: esp32cam (HTTP) and esp32cam_dongle.
+      - run: pio run -e esp32cam -e esp32cam_dongle

@@ -30,6 +30,9 @@ mDNS name is `marpy-cam`. If your network does not resolve `.local`, use the IP 
 | `include/wifi_config.h`   | Wi-Fi credentials (gitignored, copy from `.example`) |
 | `src/camera.cpp`          | sensor init, frame grab/release |
 | `src/http_server.cpp`     | Wi-Fi connect, mDNS, `esp_http_server` MJPEG handler |
+| `src/dongle_link.cpp`     | dongle mode: pairing and frame push (only in the `esp32cam_dongle` build) |
+| `include/stream_util.h`   | frame-rate cap and socket helper shared by both modes |
+| `lib/marpy_link/`         | radio protocol shared with the robot and dongle (copied from marpy_firmware) |
 | `src/main.cpp`            | `setup()` + `loop()` orchestration |
 
 ## Configure Wi-Fi
@@ -64,6 +67,34 @@ ros2 topic hz /camera/image_raw
 ```
 
 In RViz: add an `Image` display and set the topic to `/camera/image_raw`. No image_transport plugins required.
+
+## Dongle mode (no Wi-Fi setup)
+
+> **Status: experimental.** This mode compiles but has not run on hardware yet, and the dongle side that receives the video is still being built.
+
+The same firmware has a second build, `esp32cam_dongle`, for use with the MARPY USB dongle. In this mode you do not create `wifi_config.h` at all. The cam pairs with the dongle once and then finds it on every power-up.
+
+```bash
+pio run -e esp32cam_dongle -t upload
+```
+
+**Pairing, once:**
+
+1. Put the dongle in pairing mode from the PC.
+2. Power the cam and hold it within about 20 cm of the dongle. The red LED on the back of the cam blinks while it is looking for a dongle.
+3. When the dongle answers, the cam saves the dongle's private network in its flash memory and reboots. The LED goes solid when it is connected.
+
+**Every power-up after that:** the cam joins the dongle's network by itself and pushes JPEG frames to it. The dongle forwards them to the PC over USB, and the `marpy_dongle` ROS 2 node publishes them.
+
+To move a cam to another dongle, power it with the old dongle unplugged. After 10 seconds it starts asking for a new pairing (LED blinks), and you pair it as above.
+
+| LED | Meaning |
+|-----|---------|
+| blinking | looking for a dongle to pair with |
+| off | joining the dongle's network |
+| on | connected |
+
+How it works, for the curious: pairing uses ESP-NOW, a way for two ESP32s to exchange small packets with no network at all. The cam broadcasts "does any dongle want me?" on each Wi-Fi channel in turn. Video is too big for ESP-NOW, so after pairing the cam joins the dongle's hidden Wi-Fi network and sends each frame over one TCP connection as a 4-byte length followed by the JPEG. The code is in [src/dongle_link.cpp](src/dongle_link.cpp) and the shared protocol in [lib/marpy_link/](lib/marpy_link/).
 
 ## FPS tuning
 
