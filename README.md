@@ -43,12 +43,12 @@ Fill in your SSID and password. `wifi_config.h` is gitignored. There is no agent
 ## Build and flash
 
 ```bash
-pio run -d cam               # build
-pio run -d cam -t upload     # build + flash
-pio device monitor -d cam    # serial console
+pio run               # build
+pio run -t upload     # build + flash
+pio device monitor    # serial console
 ```
 
-In VS Code with the PlatformIO extension, pick `cam` in the PROJECT TASKS sidebar and use Build / Upload / Monitor.
+In VS Code with the PlatformIO extension, open this folder and use the Build / Upload / Monitor buttons in the PlatformIO toolbar.
 
 The MB shield handles boot/reset, no GPIO0 jumper or BOOT button mash needed.
 
