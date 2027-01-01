@@ -1,14 +1,28 @@
 # MARPY Camera Firmware
 
-This is the program for the optional camera of the [MARPY](https://github.com/LevinTamir/MARPY) robot, a cheap, open-source robot for learning ROS 2. It runs on an ESP32-CAM board and turns it into a small WiFi camera that serves live video over HTTP.
+This is the program for the optional camera of the [MARPY](https://github.com/LevinTamir/MARPY) robot, a cheap, open-source robot for learning ROS 2. It runs on an ESP32-CAM board and sends live video to your PC, where it is published as a ROS 2 image topic, `/camera/image_raw`.
 
-On your PC, the `marpy_cam_bridge` node from the [MARPY workspace](https://github.com/LevinTamir/MARPY) reads that video and publishes it as a ROS 2 image topic, `/camera/image_raw`.
+The firmware has two builds, one for each way of connecting MARPY:
+
+```mermaid
+flowchart LR
+    cam["ESP32-CAM"]
+    cam -- "esp32cam build:<br/>MJPEG stream over your WiFi" --> bridge["marpy_cam_bridge node"]
+    cam -- "esp32cam_dongle build:<br/>pictures to the USB dongle" --> dnode["marpy_dongle node"]
+    bridge --> topic(["/camera/image_raw"])
+    dnode --> topic
+```
+
+| Build | Use it when | Setup |
+|-------|-------------|-------|
+| `esp32cam` (the default) | The robot uses WiFi | Enter your WiFi name and password. Described in the Quick start below. |
+| `esp32cam_dongle` | The robot uses the USB dongle | Pair once with the dongle. See [Dongle mode](#dongle-mode-no-wi-fi-setup). |
 
 > [!NOTE]
 > **New to MARPY?** The camera is an add-on. Build and drive the robot first, then follow the [Camera guide](https://github.com/LevinTamir/MARPY/blob/main/docs/camera.md) in the main repository. This README is the reference for the firmware itself.
 
 > [!NOTE]
-> The camera support is experimental and is being improved, so the details here may change.
+> The dongle build and the recent speed improvements to the WiFi build have not been tried on real hardware yet.
 
 ## Hardware
 
@@ -100,7 +114,8 @@ The MARPY drive controller talks to ROS 2 through micro-ROS, so that was the fir
 
 ## Dongle mode (no Wi-Fi setup)
 
-> **Status: experimental.** This mode and the dongle side that receives the video both compile, but neither has run on hardware yet.
+> [!IMPORTANT]
+> **Status: not yet tried on real hardware.** This mode and the dongle side that receives the video both compile, but neither has run on real boards yet.
 
 The same firmware has a second build, `esp32cam_dongle`, for use with the MARPY USB dongle. In this mode you do not create `wifi_config.h` at all. The cam pairs with the dongle once and then finds it on every power-up.
 
@@ -110,11 +125,13 @@ pio run -e esp32cam_dongle -t upload
 
 **Pairing, once:**
 
-1. Put the dongle in pairing mode from the PC.
+1. Put the dongle in pairing mode from the PC: `ros2 run marpy_dongle pair`.
 2. Power the cam and hold it within about 20 cm of the dongle. The red LED on the back of the cam blinks while it is looking for a dongle.
 3. When the dongle answers, the cam saves the dongle's private network in its flash memory and reboots. The LED goes solid when it is connected.
 
 **Every power-up after that:** the cam joins the dongle's network by itself and pushes JPEG frames to it. The dongle forwards them to the PC over USB, and the `marpy_dongle` ROS 2 node publishes them.
+
+The [Pairing guide](https://github.com/LevinTamir/MARPY/blob/main/docs/pairing.md#pairing-the-camera) in the main repository covers every pairing situation.
 
 To move a cam to another dongle, power it with the old dongle unplugged. After 10 seconds it starts asking for a new pairing (LED blinks), and you pair it as above.
 
