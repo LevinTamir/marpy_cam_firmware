@@ -2,8 +2,8 @@
 //
 // Once started, the cam serves an MJPEG (multipart/x-mixed-replace) stream
 // at:
-//   http://marpy-cam.local/stream
-//   http://<cam-ip>/stream
+//   http://marpy-cam.local:81/stream
+//   http://<cam-ip>:81/stream
 //
 // A ROS 2 bridge node on the workstation pulls this stream and republishes
 // frames as sensor_msgs/Image. ESP32-CAM with WiFiUDP can't reliably ship
