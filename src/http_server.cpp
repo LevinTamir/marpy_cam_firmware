@@ -8,6 +8,7 @@
 #include <esp_wifi.h>
 #include <lwip/sockets.h>
 
+#include "camera.h"
 #include "wifi_config.h"
 
 // =================== Config ===========================
@@ -99,16 +100,16 @@ static esp_err_t stream_handler(httpd_req_t *req) {
 
   while (true) {
     uint32_t t0 = millis();
-    camera_fb_t *fb = esp_camera_fb_get();
+    camera_fb_t *fb = camera_grab();
     uint32_t t_grab = millis() - t0;
     if (!fb) {
-      Serial.println("[HTTP] camera_fb_get failed");
+      Serial.println("[HTTP] camera_grab failed");
       break;
     }
     if (fb->format != PIXFORMAT_JPEG) {
       // camera.cpp always configures JPEG output; anything else is a bug.
       Serial.println("[HTTP] sensor is not producing JPEG");
-      esp_camera_fb_return(fb);
+      camera_release(fb);
       break;
     }
 
@@ -124,7 +125,7 @@ static esp_err_t stream_handler(httpd_req_t *req) {
 
     // Always hand the frame back, also when the send failed. A leaked frame
     // buffer wedges the camera for every later client.
-    esp_camera_fb_return(fb);
+    camera_release(fb);
 
     if (!ok) {
       Serial.printf("[HTTP] stream end after %u frames\n", (unsigned)frame_n);

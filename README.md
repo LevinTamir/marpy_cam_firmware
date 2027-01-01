@@ -106,7 +106,7 @@ The AI-Thinker board's built-in PCB antenna is weak, and on the robot it sits ne
 | Problem | Solution |
 |---------|----------|
 | `Camera init failed: 0x105` | Wrong board or PSRAM not detected. Confirm `-DBOARD_HAS_PSRAM` in `platformio.ini` and that the AI-Thinker variant is selected. |
-| Browser opens `http://marpy-cam.local/` but stream is broken | Check that the camera grab is succeeding (serial: `[HTTP] camera_fb_get failed` means the sensor isn't producing frames). |
+| Browser opens `http://marpy-cam.local/` but stream is broken | Check that the camera grab is succeeding (serial: `[HTTP] camera_grab failed` means the sensor isn't producing frames). |
 | `marpy-cam.local` doesn't resolve | mDNS isn't working on the network. Use the IP printed on the serial console. On Linux, `avahi-daemon` must be running. |
 | Upload fails | The MB shield should auto-reset. If not, press the RST button on the cam board after the IDE shows "Connecting..." |
 | Cam reboots mid-stream | Power supply too weak. The ESP32-CAM peaks well above what a thin USB cable from a hub provides; use a quality cable straight to a wall adapter, or on the robot feed its 5V pin from the buck converter with short wires. |
