@@ -1,98 +1,147 @@
-# MARPY Cam Firmware
+# MARPY Camera Firmware
 
-ESP32-CAM (AI-Thinker, OV2640) vision firmware for the [MARPY](https://github.com/LevinTamir/MARPY) project. Serves an MJPEG stream over plain HTTP. A ROS 2 bridge node on the workstation (`marpy_cam_bridge` in [marpy_ws](https://github.com/LevinTamir/MARPY)) pulls the stream and republishes it as `sensor_msgs/Image`.
+This is the program for the optional camera of the [MARPY](https://github.com/LevinTamir/MARPY) robot, a cheap, open-source robot for learning ROS 2. It runs on an ESP32-CAM board and turns it into a small WiFi camera that serves live video over HTTP.
 
-micro-ROS was the first attempt and ran into the well-known `WiFiUdp endPacket: 12` (EMSGSIZE) wall: image-sized payloads do not survive the ESP32 WiFiUDP stack, regardless of MTU tuning. HTTP MJPEG is the standard escape hatch for ESP32-CAM and what the rest of this firmware is built around.
+On your PC, the `marpy_cam_bridge` node from the [MARPY workspace](https://github.com/LevinTamir/MARPY) reads that video and publishes it as a ROS 2 image topic, `/camera/image_raw`.
 
-## Endpoint
+> [!NOTE]
+> **New to MARPY?** The camera is an add-on. Build and drive the robot first, then follow the [Camera guide](https://github.com/LevinTamir/MARPY/blob/main/docs/camera.md) in the main repository. This README is the reference for the firmware itself.
 
-| URL | Content |
-|-----|---------|
-| `http://marpy-cam.local/`           | tiny landing page (port 80) |
-| `http://marpy-cam.local:81/stream`  | `multipart/x-mixed-replace` MJPEG stream (port 81) |
-
-The stream lives on a separate port so its long-lived connection doesn't starve the index page handler (this is the same split the official Espressif `CameraWebServer` example uses).
-
-mDNS name is `marpy-cam`. If your network does not resolve `.local`, use the IP printed on the serial console at boot.
+> [!NOTE]
+> The camera support is experimental and is being improved, so the details here may change.
 
 ## Hardware
 
-- AI-Thinker ESP32-CAM
-- ESP32-CAM-MB programmer/power shield (USB-C, handles auto-DTR/RTS so no GPIO0 jumper)
+- AI-Thinker ESP32-CAM with an OV2640 camera
+- ESP32-CAM-MB programmer board. It connects the camera board to USB and handles the reset for uploading, so you do not need to press any buttons or add jumper wires.
 
-## Code layout
+## Quick start
 
-| File | Description |
-|------|-------------|
-| `include/camera_pins.h`   | AI-Thinker OV2640 pin map |
-| `include/camera.h`        | esp32-camera wrapper API |
-| `include/http_server.h`   | Wi-Fi + mDNS + HTTP server API |
-| `include/wifi_config.h`   | Wi-Fi credentials (gitignored, copy from `.example`) |
-| `src/camera.cpp`          | sensor init, frame grab/release |
-| `src/http_server.cpp`     | Wi-Fi connect, mDNS, `esp_http_server` MJPEG handler |
-| `src/main.cpp`            | `setup()` + `loop()` orchestration |
+You need [PlatformIO](https://platformio.org/), either as the VS Code extension or as the `pio` command. The MARPY [Firmware Setup guide](https://github.com/LevinTamir/MARPY/blob/main/docs/firmware-setup.md#1-install-platformio) shows how to install it.
 
-## Configure Wi-Fi
+1. Download the firmware:
+
+   ```bash
+   git clone https://github.com/LevinTamir/marpy_cam_firmware.git
+   cd marpy_cam_firmware
+   ```
+
+2. Create your settings file and fill in your WiFi name and password:
+
+   ```bash
+   cp include/wifi_config.h.example include/wifi_config.h
+   ```
+
+   Use the same 2.4 GHz network as the robot and your PC. Git ignores this file, so your password stays on your PC. Unlike the drive firmware, the camera does not need your PC's IP address.
+
+3. Plug the ESP32-CAM into the programmer board, connect it to your PC with USB, then build and upload:
+
+   ```bash
+   pio run -t upload
+   ```
+
+   In VS Code, open this folder and click the **Upload** arrow in the status bar.
+
+4. Watch the status messages:
+
+   ```bash
+   pio device monitor
+   ```
+
+   You should see:
+
+   ```
+   [Camera] OV2640 ready
+   [WiFi] connecting to YOUR_WIFI_NAME
+   [WiFi] RSSI -45 dBm, BSSID ..., ch 1
+   [WiFi] IP: 192.168.1.60
+   [mDNS] http://marpy-cam.local/  (stream on :81/stream)
+   [HTTP] :80/  and  :81/stream  ready
+   [Setup] Ready: http://marpy-cam.local:81/stream
+   ```
+
+## Check that it works
+
+Open `http://marpy-cam.local:81/stream` in a web browser on your PC. You should see live video. This confirms that the camera works, before ROS 2 is involved.
+
+If `marpy-cam.local` cannot be found, use the IP address from the `[WiFi] IP:` line, for example `http://192.168.1.60:81/stream`.
+
+## Addresses
+
+| URL | Content |
+|-----|---------|
+| `http://marpy-cam.local/` | A small landing page (port 80) |
+| `http://marpy-cam.local:81/stream` | The video, as an MJPEG stream (`multipart/x-mixed-replace`, port 81) |
+
+The stream has its own port so that its long-lived connection does not block the landing page. The official Espressif `CameraWebServer` example uses the same split.
+
+The name `marpy-cam.local` is announced with mDNS.
+
+## Use it with ROS 2
+
+In the [MARPY workspace](https://github.com/LevinTamir/MARPY), the launch file for the real robot starts the bridge for you:
 
 ```bash
-cp include/wifi_config.h.example include/wifi_config.h
+ros2 launch marpy_bringup real.launch.py
 ```
 
-Fill in your SSID and password. `wifi_config.h` is gitignored. There is no agent IP or port to set: the cam just needs the network.
-
-## Build and flash
-
-```bash
-pio run -d cam               # build
-pio run -d cam -t upload     # build + flash
-pio device monitor -d cam    # serial console
-```
-
-In VS Code with the PlatformIO extension, pick `cam` in the PROJECT TASKS sidebar and use Build / Upload / Monitor.
-
-The MB shield handles boot/reset, no GPIO0 jumper or BOOT button mash needed.
-
-## Verify
-
-Open `http://marpy-cam.local:81/stream` in any browser. You should see a live video feed. That confirms the cam is working independently of ROS.
-
-For the ROS path, in [marpy_ws](https://github.com/LevinTamir/MARPY) launch `real.launch.py` (or run the bridge directly):
+You can also run the bridge on its own:
 
 ```bash
 ros2 run marpy_cam_bridge mjpeg_bridge --ros-args -p stream_url:=http://marpy-cam.local:81/stream
 ros2 topic hz /camera/image_raw
 ```
 
-In RViz: add an `Image` display and set the topic to `/camera/image_raw`. No image_transport plugins required.
+In RViz, add an **Image** display and set its topic to `/camera/image_raw`. No `image_transport` plugins are needed.
+
+## Why HTTP and not micro-ROS?
+
+The MARPY drive controller talks to ROS 2 through micro-ROS, so that was the first approach for the camera too. It does not work: picture-sized messages do not get through the ESP32's WiFi UDP layer. The error is `WiFiUdp endPacket: 12` (message too large), and changing the packet size settings does not fix it. Serving MJPEG over HTTP is the standard solution on the ESP32-CAM, and this firmware is built around it.
 
 ## FPS tuning
 
-The first knob to look at is **the Wi-Fi link**, not the camera. The cam logs RSSI on connect and per-2s timing during a stream:
+The first thing to check is **the WiFi link**, not the camera. The camera prints the signal strength (RSSI) when it connects, and timing figures every two seconds during a stream:
 
 ```
 [WiFi] RSSI -33 dBm, BSSID 82:F2:B0:64:62:04, ch 1
 [HTTP] frame 132: grab=11ms send=64ms size=1909B RSSI=-33
 ```
 
-Healthy: `grab` < 30 ms, `send` < 100 ms, RSSI better (closer to 0) than -65 dBm. If `send` is hundreds of milliseconds or more, the cam→AP→PC path is the bottleneck (move closer to router, change channel, swap APs) and no camera tweak will help.
+- `grab` is the time to take a picture. Healthy is under 30 ms.
+- `send` is the time to send it over WiFi. Healthy is under 100 ms.
+- `RSSI` is the signal strength. Closer to zero is better, and healthy is better than -65 dBm.
 
-Once the link is healthy, edit [src/camera.cpp](src/camera.cpp):
+If `send` is hundreds of milliseconds or more, the path from the camera through the WiFi router to the PC is the bottleneck. Move closer to the router, change its channel, or try another router. No camera setting will help.
 
-| Knob | Effect | Notes |
-|------|--------|-------|
-| `START_FRAMESIZE` | bigger frame, more pixels | `FRAMESIZE_HQVGA` (240x176, current) is small and fast; `FRAMESIZE_QVGA` (320x240) is the classic balance; `FRAMESIZE_VGA` (640x480) needs a strong link |
-| `START_JPEG_Q`    | lower number = higher quality, larger frames | 12 is sharp, 20 (current) is small/blocky but plenty for teleop |
-| `FB_COUNT`        | extra frame buffers in PSRAM | 2 is fine; more rarely helps |
+Once the link is healthy, you can change these constants at the top of [src/camera.cpp](src/camera.cpp):
 
-`FB_COUNT = 2` and `CAMERA_GRAB_LATEST` mean the stream always serves the freshest frame, dropping any backlog automatically.
+| Setting | Effect | Notes |
+|---------|--------|-------|
+| `START_FRAMESIZE` | Picture size | `FRAMESIZE_HQVGA` (240x176, the current value) is small and fast. `FRAMESIZE_QVGA` (320x240) is the classic balance. `FRAMESIZE_VGA` (640x480) needs a strong link. |
+| `START_JPEG_Q` | JPEG compression. A lower number means higher quality and larger pictures. | 12 is sharp. 20 (the current value) is small and blocky, but enough for driving. |
+| `FB_COUNT` | Number of picture buffers | 2 is fine. More rarely helps. |
+
+With `FB_COUNT = 2` and the `CAMERA_GRAB_LATEST` mode, the stream always sends the newest picture and drops any backlog.
+
+## Code layout
+
+| File | Description |
+|------|-------------|
+| `src/main.cpp` | `setup()` and `loop()`. Starts the camera and the server. |
+| `include/camera.h`, `src/camera.cpp` | Sets up the camera sensor and hands out pictures |
+| `include/http_server.h`, `src/http_server.cpp` | WiFi connection, mDNS name, and the HTTP server that sends the stream |
+| `include/camera_pins.h` | Pin assignments of the AI-Thinker board |
+| `include/wifi_config.h` | Your WiFi name and password (ignored by Git, copied from the `.example` file) |
+| `platformio.ini` | Board, upload port and build settings |
 
 ## Troubleshooting
 
-| Problem | Solution |
-|---------|----------|
-| `Camera init failed: 0x105` | Wrong board or PSRAM not detected. Confirm `-DBOARD_HAS_PSRAM` in `platformio.ini` and that the AI-Thinker variant is selected. |
-| Browser opens `http://marpy-cam.local/` but stream is broken | Check that the camera grab is succeeding (serial: `[HTTP] camera_fb_get failed` means the sensor isn't producing frames). |
-| `marpy-cam.local` doesn't resolve | mDNS isn't working on the network. Use the IP printed on the serial console. On Linux, `avahi-daemon` must be running. |
-| Upload fails | The MB shield should auto-reset. If not, press the RST button on the cam board after the IDE shows "Connecting..." |
-| Cam reboots mid-stream | Power supply too weak. The ESP32-CAM peaks well above what a thin USB cable from a hub provides; use a quality cable straight to a wall adapter. |
-| Browser-side stream stutters / 1-2 s RTT to cam although RSSI is good | The Wi-Fi AP probably has client/AP isolation enabled (common on travel routers like GL.iNet). Disable it in the router admin UI, or put the PC and cam on the same physical AP without isolation. |
+| Problem | What to do |
+|---------|------------|
+| `[Camera] init failed: 0x105` | Wrong board, or the extra memory (PSRAM) was not detected. Check that `-DBOARD_HAS_PSRAM` is in `platformio.ini` and that you have the AI-Thinker version of the board. Also check that the camera's ribbon cable is fully seated. |
+| The landing page at `http://marpy-cam.local/` opens, but the stream is broken | Look at the serial monitor. `[HTTP] camera_fb_get failed` means the sensor is not producing pictures. |
+| `marpy-cam.local` cannot be found | mDNS does not work on your network. Use the IP address printed on the serial monitor. On Linux, the `avahi-daemon` service must be running. |
+| Upload fails | The programmer board should reset the camera by itself. If it does not, press the RST button on the camera board when the upload shows `Connecting...`. |
+| Upload fails with `Permission denied` on `/dev/ttyUSB0` | Run `sudo usermod -aG dialout $USER`, then log out and back in. |
+| The camera restarts in the middle of a stream | The power supply is too weak. The ESP32-CAM draws more than a thin USB cable on a hub can deliver. Use a good cable plugged straight into a wall adapter. |
+| The stream stutters, or the camera takes 1-2 seconds to respond, although RSSI is good | The WiFi router probably has client isolation (also called AP isolation) switched on. This is common on travel routers such as GL.iNet. Switch it off in the router's settings, or put the PC and the camera on a router without isolation. |
