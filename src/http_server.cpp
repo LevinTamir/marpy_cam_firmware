@@ -5,22 +5,36 @@
 #include <WiFi.h>
 #include <esp_camera.h>
 #include <esp_http_server.h>
-#include <esp_timer.h>
 #include <esp_wifi.h>
+#include <lwip/sockets.h>
 
 #include "wifi_config.h"
 
 // =================== Config ===========================
 static const char *MDNS_HOSTNAME = "marpy-cam";
 
-// Multipart format follows the Espressif CameraWebServer reference. The
-// boundary string can be anything that won't appear in JPEG payload.
+// Cap on the stream rate. The sensor can deliver more, but the cam shares
+// the 2.4 GHz channel with the robot's own ESP32, and every frame we send is
+// airtime /cmd_vel and /joint_states cannot use. 20 fps is smooth for teleop.
+static const uint32_t STREAM_MAX_FPS = 20;
+
+// The boundary string can be anything that won't appear in JPEG payload.
 #define PART_BOUNDARY "123456789000000000000987654321"
 
-static const char *STREAM_CONTENT_TYPE =
-    "multipart/x-mixed-replace;boundary=" PART_BOUNDARY;
-static const char *STREAM_BOUNDARY = "\r\n--" PART_BOUNDARY "\r\n";
-static const char *STREAM_PART     =
+// We write the HTTP response ourselves, straight to the socket, instead of
+// going through httpd_resp_send_chunk(). Chunked encoding turned every frame
+// into nine small send() calls, and with Nagle's algorithm on (the lwIP
+// default) the tail of each frame sat in the cam waiting for the PC to ACK
+// the head. That wait, not the radio, was most of the old "send" time.
+static const char STREAM_RESPONSE[] =
+    "HTTP/1.1 200 OK\r\n"
+    "Content-Type: multipart/x-mixed-replace;boundary=" PART_BOUNDARY "\r\n"
+    "Access-Control-Allow-Origin: *\r\n"
+    "Cache-Control: no-store\r\n"
+    "Connection: close\r\n"
+    "\r\n";
+static const char STREAM_PART[] =
+    "\r\n--" PART_BOUNDARY "\r\n"
     "Content-Type: image/jpeg\r\nContent-Length: %u\r\nX-Timestamp: %d.%06d\r\n\r\n";
 
 // Two separate httpd instances per the reference: stream on its own port
@@ -50,102 +64,95 @@ static bool connect_wifi(unsigned long timeout_ms = 30000) {
 }
 
 // =================== Stream handler ===================
-// Lifted from esp32-camera's CameraWebServer example with minor cleanup.
-// The key bits versus a naive implementation:
-//   - Re-encode to JPEG only when the sensor isn't already producing JPEG.
-//   - Send headers + payload in three separate httpd_resp_send_chunk calls
-//     using a single buffer reuse, never holding two frames at once.
-//   - Always release the camera framebuffer (or the malloc'd JPEG buf)
-//     before bailing on send error. This is what was missing from the
-//     previous custom handler that wedged after the first request.
-static esp_err_t stream_handler(httpd_req_t *req) {
-  camera_fb_t *fb = NULL;
-  esp_err_t res = ESP_OK;
-  size_t jpg_buf_len = 0;
-  uint8_t *jpg_buf = NULL;
-  char part_buf[128];
-  struct timeval ts;
+// Write the whole buffer to the socket. send() may accept only part of it,
+// and fails (returns <= 0) when the client is gone or when nothing could be
+// sent for send_wait_timeout seconds.
+static bool send_all(int fd, const void *data, size_t len) {
+  const char *p = (const char *)data;
+  while (len > 0) {
+    int n = send(fd, p, len, 0);
+    if (n <= 0) return false;
+    p   += n;
+    len -= (size_t)n;
+  }
+  return true;
+}
 
-  res = httpd_resp_set_type(req, STREAM_CONTENT_TYPE);
-  if (res != ESP_OK) return res;
-  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-  httpd_resp_set_hdr(req, "X-Framerate", "60");
+// One long-lived response: an HTTP header, then JPEG after JPEG, each
+// wrapped in a multipart boundary, until the client disconnects.
+static esp_err_t stream_handler(httpd_req_t *req) {
+  int fd = httpd_req_to_sockfd(req);
+  if (fd < 0) return ESP_FAIL;
+
+  // Send each frame the moment it is written instead of waiting for ACKs.
+  int one = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+
+  if (!send_all(fd, STREAM_RESPONSE, sizeof(STREAM_RESPONSE) - 1)) return ESP_FAIL;
 
   Serial.printf("[HTTP] stream client connected, RSSI=%d dBm\n", WiFi.RSSI());
-  uint32_t frame_n = 0;
+  const uint32_t min_frame_ms = 1000 / STREAM_MAX_FPS;
+  uint32_t frame_n = 0;         // frames since connect
+  uint32_t frames_in_log = 0;   // frames since the last log line
   uint32_t last_log_ms = millis();
+  char part_buf[160];
 
   while (true) {
     uint32_t t0 = millis();
-    fb = esp_camera_fb_get();
+    camera_fb_t *fb = esp_camera_fb_get();
     uint32_t t_grab = millis() - t0;
     if (!fb) {
       Serial.println("[HTTP] camera_fb_get failed");
-      res = ESP_FAIL;
       break;
     }
-    gettimeofday(&ts, NULL);
-
-    if (fb->format == PIXFORMAT_JPEG) {
-      jpg_buf_len = fb->len;
-      jpg_buf     = fb->buf;
-    } else {
-      // Sensor not configured for JPEG. Convert in software, then drop the
-      // sensor frame. This branch is unused for our config but kept for
-      // parity with the reference.
-      bool ok = frame2jpg(fb, 80, &jpg_buf, &jpg_buf_len);
+    if (fb->format != PIXFORMAT_JPEG) {
+      // camera.cpp always configures JPEG output; anything else is a bug.
+      Serial.println("[HTTP] sensor is not producing JPEG");
       esp_camera_fb_return(fb);
-      fb = NULL;
-      if (!ok) {
-        Serial.println("[HTTP] frame2jpg failed");
-        res = ESP_FAIL;
-        break;
-      }
+      break;
     }
+
+    struct timeval ts;
+    gettimeofday(&ts, NULL);
+    size_t jpg_len = fb->len;
+    size_t hlen = snprintf(part_buf, sizeof(part_buf), STREAM_PART,
+                           (unsigned)jpg_len, (int)ts.tv_sec, (int)ts.tv_usec);
 
     uint32_t t1 = millis();
-    if (res == ESP_OK) {
-      res = httpd_resp_send_chunk(req, STREAM_BOUNDARY, strlen(STREAM_BOUNDARY));
-    }
-    if (res == ESP_OK) {
-      size_t hlen = snprintf(part_buf, sizeof(part_buf), STREAM_PART,
-                             (unsigned)jpg_buf_len, (int)ts.tv_sec, (int)ts.tv_usec);
-      res = httpd_resp_send_chunk(req, part_buf, hlen);
-    }
-    if (res == ESP_OK) {
-      res = httpd_resp_send_chunk(req, (const char *)jpg_buf, jpg_buf_len);
-    }
+    bool ok = send_all(fd, part_buf, hlen) && send_all(fd, fb->buf, jpg_len);
     uint32_t t_send = millis() - t1;
 
-    if (fb) {
-      esp_camera_fb_return(fb);
-      fb = NULL;
-      jpg_buf = NULL;
-    } else if (jpg_buf) {
-      free(jpg_buf);
-      jpg_buf = NULL;
-    }
+    // Always hand the frame back, also when the send failed. A leaked frame
+    // buffer wedges the camera for every later client.
+    esp_camera_fb_return(fb);
 
-    if (res != ESP_OK) {
+    if (!ok) {
       Serial.printf("[HTTP] stream end after %u frames\n", (unsigned)frame_n);
       break;
     }
 
     frame_n++;
-    if (millis() - last_log_ms >= 2000) {
-      Serial.printf("[HTTP] frame %u: grab=%ums send=%ums size=%uB RSSI=%d\n",
-                    (unsigned)frame_n, (unsigned)t_grab, (unsigned)t_send,
-                    (unsigned)jpg_buf_len, WiFi.RSSI());
+    frames_in_log++;
+    uint32_t since_log = millis() - last_log_ms;
+    if (since_log >= 2000) {
+      Serial.printf("[HTTP] %.1f fps, last frame: grab=%ums send=%ums size=%uB RSSI=%d\n",
+                    frames_in_log * 1000.0f / since_log, (unsigned)t_grab,
+                    (unsigned)t_send, (unsigned)jpg_len, WiFi.RSSI());
+      frames_in_log = 0;
       last_log_ms = millis();
     }
 
-    // Yield to lwIP / Wi-Fi tasks so ACKs and incoming packets get serviced
-    // promptly. Without this, ping/RTT to the cam blows up to seconds while
-    // the stream loop runs.
-    vTaskDelay(1);
+    // Sleep out the rest of the frame period (rate cap), and always at
+    // least one tick so the lwIP / Wi-Fi tasks get to run. Without any
+    // yield, ping/RTT to the cam blows up to seconds while the loop runs.
+    uint32_t elapsed = millis() - t0;
+    uint32_t wait_ms = (elapsed < min_frame_ms) ? (min_frame_ms - elapsed) : 1;
+    vTaskDelay(pdMS_TO_TICKS(wait_ms) > 0 ? pdMS_TO_TICKS(wait_ms) : 1);
   }
 
-  return res;
+  // We wrote the response by hand, so httpd must not append anything.
+  // Returning an error makes it close the socket, which ends the stream.
+  return ESP_FAIL;
 }
 
 // =================== Index handler ====================

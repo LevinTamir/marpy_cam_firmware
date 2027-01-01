@@ -67,24 +67,39 @@ In RViz: add an `Image` display and set the topic to `/camera/image_raw`. No ima
 
 ## FPS tuning
 
-The first knob to look at is **the Wi-Fi link**, not the camera. The cam logs RSSI on connect and per-2s timing during a stream:
+Out of the box the cam streams 320x240 at up to 20 fps. While a client is connected it logs the real rate every 2 seconds:
 
 ```
 [WiFi] RSSI -33 dBm, BSSID 82:F2:B0:64:62:04, ch 1
-[HTTP] frame 132: grab=11ms send=64ms size=1909B RSSI=-33
+[HTTP] 19.8 fps, last frame: grab=11ms send=6ms size=6120B RSSI=-33
 ```
 
-Healthy: `grab` < 30 ms, `send` < 100 ms, RSSI better (closer to 0) than -65 dBm. If `send` is hundreds of milliseconds or more, the cam→AP→PC path is the bottleneck (move closer to router, change channel, swap APs) and no camera tweak will help.
+How to read it:
 
-Once the link is healthy, edit [src/camera.cpp](src/camera.cpp):
+- `grab` is how long the camera took to hand over a frame. Healthy is under 30 ms.
+- `send` is how long the frame took to go out over Wi-Fi. Healthy is under 20 ms.
+- `RSSI` is the Wi-Fi signal strength. Closer to 0 is better; worse than -65 dBm is a weak link.
 
-| Knob | Effect | Notes |
-|------|--------|-------|
-| `START_FRAMESIZE` | bigger frame, more pixels | `FRAMESIZE_HQVGA` (240x176, current) is small and fast; `FRAMESIZE_QVGA` (320x240) is the classic balance; `FRAMESIZE_VGA` (640x480) needs a strong link |
-| `START_JPEG_Q`    | lower number = higher quality, larger frames | 12 is sharp, 20 (current) is small/blocky but plenty for teleop |
-| `FB_COUNT`        | extra frame buffers in PSRAM | 2 is fine; more rarely helps |
+If `send` is large, **the Wi-Fi link is the bottleneck**, and no camera setting will fix it. Move closer to the router, change channel, or fit an external antenna (see below).
+
+The knobs, in the order to try them:
+
+| Knob | File | Effect | Notes |
+|------|------|--------|-------|
+| `STREAM_MAX_FPS`  | [src/http_server.cpp](src/http_server.cpp) | caps the stream rate | 20 (current). The cam shares the Wi-Fi channel with the robot's own ESP32, so a lower cap leaves more airtime for driving commands |
+| `START_FRAMESIZE` | [src/camera.cpp](src/camera.cpp) | bigger frame, more pixels | `FRAMESIZE_QVGA` (320x240, current) is the classic balance; `FRAMESIZE_HQVGA` (240x176) for a weak link; `FRAMESIZE_VGA` (640x480) needs a strong link |
+| `START_JPEG_Q`    | [src/camera.cpp](src/camera.cpp) | lower number = higher quality, larger frames | 15 (current); 10 is sharp, 20 is small and blocky but fine for teleop |
+| `FB_COUNT`        | [src/camera.cpp](src/camera.cpp) | extra frame buffers in PSRAM | 2 is fine; more rarely helps |
 
 `FB_COUNT = 2` and `CAMERA_GRAB_LATEST` mean the stream always serves the freshest frame, dropping any backlog automatically.
+
+### Why the stream writes straight to the socket
+
+The handler does not use `httpd_resp_send_chunk()`. Chunked encoding split every frame into nine small writes, and TCP's Nagle algorithm (on by default) holds back a small write until the other side has acknowledged the previous one. The PC delays those acknowledgements by design, so every frame waited tens of milliseconds for nothing. The handler now sets `TCP_NODELAY` and writes each frame as two plain `send()` calls.
+
+### Weak signal: external antenna (about $2)
+
+The AI-Thinker board's built-in PCB antenna is weak, and on the robot it sits next to motors and wiring. The board also has a U.FL / IPEX connector for an external 2.4 GHz antenna. To use it, move the tiny 0-ohm resistor next to the connector from the PCB-antenna position to the connector position (a fine-tip soldering iron job), then clip on the antenna. Only do this if the RSSI in the log is worse than about -65 dBm at the distance you drive.
 
 ## Troubleshooting
 
@@ -94,5 +109,5 @@ Once the link is healthy, edit [src/camera.cpp](src/camera.cpp):
 | Browser opens `http://marpy-cam.local/` but stream is broken | Check that the camera grab is succeeding (serial: `[HTTP] camera_fb_get failed` means the sensor isn't producing frames). |
 | `marpy-cam.local` doesn't resolve | mDNS isn't working on the network. Use the IP printed on the serial console. On Linux, `avahi-daemon` must be running. |
 | Upload fails | The MB shield should auto-reset. If not, press the RST button on the cam board after the IDE shows "Connecting..." |
-| Cam reboots mid-stream | Power supply too weak. The ESP32-CAM peaks well above what a thin USB cable from a hub provides; use a quality cable straight to a wall adapter. |
+| Cam reboots mid-stream | Power supply too weak. The ESP32-CAM peaks well above what a thin USB cable from a hub provides; use a quality cable straight to a wall adapter, or on the robot feed its 5V pin from the buck converter with short wires. |
 | Browser-side stream stutters / 1-2 s RTT to cam although RSSI is good | The Wi-Fi AP probably has client/AP isolation enabled (common on travel routers like GL.iNet). Disable it in the router admin UI, or put the PC and cam on the same physical AP without isolation. |
