@@ -70,7 +70,7 @@ In RViz: add an `Image` display and set the topic to `/camera/image_raw`. No ima
 
 ## Dongle mode (no Wi-Fi setup)
 
-> **Status: experimental.** This mode compiles but has not run on hardware yet, and the dongle side that receives the video is still being built.
+> **Status: experimental.** This mode and the dongle side that receives the video both compile, but neither has run on hardware yet.
 
 The same firmware has a second build, `esp32cam_dongle`, for use with the MARPY USB dongle. In this mode you do not create `wifi_config.h` at all. The cam pairs with the dongle once and then finds it on every power-up.
 
