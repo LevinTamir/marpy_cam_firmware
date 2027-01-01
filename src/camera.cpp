@@ -6,11 +6,11 @@
 #include "camera_pins.h"
 
 // =================== Config ===========================
-// Tuneable starting point. See cam/README.md for the FPS tuning notes.
-// HQVGA + q=20 is small (~2 KB/frame) so it tolerates a mediocre Wi-Fi link.
-// Bump framesize to QVGA and quality down to 12 once the link is solid.
-static const framesize_t START_FRAMESIZE  = FRAMESIZE_HQVGA; // 240x176
-static const int         START_JPEG_Q     = 20;              // higher = smaller, more artifacts
+// Tuneable starting point. See the README for the FPS tuning notes.
+// QVGA at q=15 is roughly 5-8 kB per frame, about 1 Mbit/s at 20 fps.
+// On a weak Wi-Fi link drop to FRAMESIZE_HQVGA (240x176) and q=20.
+static const framesize_t START_FRAMESIZE  = FRAMESIZE_QVGA;  // 320x240
+static const int         START_JPEG_Q     = 15;              // higher = smaller, more artifacts
 static const size_t      FB_COUNT         = 2;
 
 // =================== Public API =======================
